@@ -1,0 +1,34 @@
+# Dependabot opens pull requests to keep dependencies up to date.
+# Each PR runs through the CI pipeline, so you only merge updates that pass.
+version: 2
+updates:
+  # The SHAs pinned in .github/workflows/*.yml
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7         # let a release "age" a week: most compromised or broken
+                              # releases are caught and pulled within days
+    groups:
+      github-actions:
+        patterns: ["*"]       # one PR for all action bumps instead of five
+
+  # Python packages in pyproject.toml / uv.lock
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      python-minor-and-patch:
+        update-types: ["minor", "patch"]   # batch the low-risk bumps; majors get their own PR
+
+  # Base images in the Dockerfile (python:3.14-slim, uv)
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7

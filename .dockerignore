@@ -1,0 +1,15 @@
+# Keep the build context small and never send secrets or local junk to Docker.
+.git
+.github
+.venv
+.env
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+coverage.xml
+junit.xml
+htmlcov
+tests

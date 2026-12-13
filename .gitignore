@@ -1,0 +1,22 @@
+# Virtual environment (recreated from uv.lock with `uv sync`)
+.venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Test & coverage reports (CI uploads these as artifacts instead)
+.coverage
+coverage.xml
+junit.xml
+htmlcov/
+requirements-audit.txt
+
+# Secrets: never commit these
+.env
+.env.*

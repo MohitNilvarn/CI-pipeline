@@ -1,0 +1,75 @@
+[project]
+name = "items-api"
+version = "0.1.0"
+description = "A small FastAPI service used to learn a production-grade CI pipeline."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168.0",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[tool.uv]
+# Everyone (you, your teammates, CI) must use a compatible uv version.
+required-version = ">=0.13"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.7",
+]
+
+# ---------------------------------------------------------------------------
+# Tool configuration. Keeping it here (not in CI YAML) means `uv run pytest`
+# on your laptop and in CI behave identically. CI only *calls* the tools.
+# ---------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py312" # oldest Python we support: ruff won't suggest newer syntax
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle: basic style errors
+    "F",       # pyflakes: unused imports, undefined names (real bugs)
+    "I",       # isort: import ordering
+    "B",       # flake8-bugbear: likely bugs and design problems
+    "UP",      # pyupgrade: use modern Python syntax
+    "S",       # flake8-bandit: security smells (hard-coded secrets, eval, ...)
+    "SIM",     # flake8-simplify
+    "N",       # pep8-naming
+    "FAST",    # FastAPI-specific rules
+    "RUF",     # ruff's own rules
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"] # `assert` is how pytest works; only flag it in app code
+
+[tool.mypy]
+strict = true
+python_version = "3.12" # type-check against the OLDEST supported Python
+files = ["app", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = [
+    "-ra",               # print a summary of skipped/failed tests at the end
+    "--strict-markers",  # a typo in @pytest.mark.xyz is an error, not a silent no-op
+    "--strict-config",   # a typo in this config section is an error
+    "--cov",             # always measure coverage (configured below)
+]
+xfail_strict = true
+filterwarnings = ["error"] # a deprecation warning today is a broken build tomorrow
+
+[tool.coverage.run]
+source = ["app"]
+branch = true # count if/else branches, not just lines
+
+[tool.coverage.report]
+fail_under = 90 # the build FAILS if coverage drops below 90%
+show_missing = true
+skip_covered = true

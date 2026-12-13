@@ -1,0 +1,251 @@
+# =============================================================================
+# CI pipeline for the Items API (FastAPI)
+#
+# Answers one question for every change: "Is this commit safe to merge?"
+#
+#   ┌──────────────┐
+#   │ quality      │──┐
+#   └──────────────┘  │   ┌──────────────┐
+#   ┌──────────────┐  ├──►│ docker       │──┐
+#   │ test (x4 py) │──┘   └──────────────┘  │   ┌──────────────┐
+#   └──────────────┘                        ├──►│ ci-success   │  ◄─ the ONE check
+#   ┌──────────────┐                        │   └──────────────┘     branch protection
+#   │ audit        │────────────────────────┘                        requires
+#   └──────────────┘
+#
+# Every action below is pinned to a full commit SHA (with the version in a
+# comment). Dependabot (.github/dependabot.yml) opens PRs to bump them.
+# =============================================================================
+
+name: CI
+
+# -----------------------------------------------------------------------------
+# WHEN does this run? (the "trigger" / "event")
+# -----------------------------------------------------------------------------
+on:
+  push:
+    branches: [main]       # after a merge: prove main is still healthy
+  pull_request:            # before a merge: gate every PR (any target branch)
+  schedule:
+    - cron: "0 6 * * 1"    # Mondays 06:00 UTC: catch newly published CVEs in
+                           # dependencies even when nobody pushed code
+  workflow_dispatch:       # adds a "Run workflow" button in the Actions tab
+
+# -----------------------------------------------------------------------------
+# Least privilege: the automatic GITHUB_TOKEN can only READ the repo.
+# A job that needs more must ask for it explicitly.
+# -----------------------------------------------------------------------------
+permissions:
+  contents: read
+
+# -----------------------------------------------------------------------------
+# Push to a PR 3 times quickly → only the newest run matters, so cancel the
+# older ones (saves minutes and gives faster feedback). On main we never
+# cancel: every merged commit deserves a complete result.
+# -----------------------------------------------------------------------------
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Variables available to every job and step.
+env:
+  UV_VERSION: "0.13.7"        # same uv as local dev and the Dockerfile
+  PIP_AUDIT_VERSION: "2.10.1"
+  FORCE_COLOR: "1"            # coloured tool output in the logs
+
+defaults:
+  run:
+    shell: bash               # explicit, and adds `set -eo pipefail` semantics
+
+jobs:
+  # ===========================================================================
+  # JOB 1: Static checks. Fast and cheap, catches most mistakes in seconds.
+  # ===========================================================================
+  quality:
+    name: Lint & type-check
+    runs-on: ubuntu-24.04     # pinned, not ubuntu-latest: no surprise OS upgrades
+    timeout-minutes: 10       # default is 360 (6 hours!) for a hung job
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # don't leave the token in .git/config
+
+      - name: Install uv (and restore its cache)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies exactly as locked
+        run: uv sync --locked          # fails if uv.lock is out of date with pyproject.toml
+
+      - name: Lint (ruff)
+        run: uv run ruff check --output-format=github .   # errors show inline on the PR diff
+
+      - name: Check formatting (ruff format)
+        run: uv run ruff format --check --diff .
+
+      - name: Type-check (mypy)
+        run: uv run mypy
+
+  # ===========================================================================
+  # JOB 2: Tests on every Python version we claim to support.
+  # A "matrix" clones this job once per value: 4 jobs that run in parallel.
+  # ===========================================================================
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false        # if 3.12 fails, still finish 3.13–3.15: you want the full picture
+      matrix:
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Install dependencies exactly as locked
+        run: uv sync --locked
+
+      - name: Run tests with coverage
+        # Coverage threshold (90%) lives in pyproject.toml. Below it, this step fails.
+        run: uv run pytest --cov-report=term-missing --cov-report=xml --junitxml=junit.xml
+
+      - name: Upload test and coverage reports
+        if: ${{ !cancelled() }}        # upload even when tests FAILED: that's when you need them
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-py${{ matrix.python-version }}
+          path: |
+            coverage.xml
+            junit.xml
+          retention-days: 14
+
+  # ===========================================================================
+  # JOB 3: Supply-chain check: do any locked dependencies have known CVEs?
+  # ===========================================================================
+  audit:
+    name: Dependency vulnerability scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Export the exact locked versions (with hashes)
+        run: >-
+          uv export --locked --no-emit-project
+          --format requirements.txt --output-file requirements-audit.txt
+
+      - name: Scan for known vulnerabilities (pip-audit)
+        # $PIP_AUDIT_VERSION is read as a *shell* variable, not ${{ env... }}:
+        # never paste ${{ }} expressions into run: scripts (template injection).
+        run: >-
+          uvx "pip-audit@${PIP_AUDIT_VERSION}"
+          --strict --disable-pip --require-hashes
+          --requirement requirements-audit.txt
+
+  # ===========================================================================
+  # JOB 4: Build the production image and prove it actually starts.
+  # `needs:` = only run after quality + tests pass (no point building
+  # an image from code that's already known to be broken).
+  # ===========================================================================
+  docker:
+    name: Build & smoke-test image
+    needs: [quality, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false              # CI only verifies. Publishing is CD's job.
+          load: true               # make the image available to `docker run` below
+          tags: items-api:ci
+          cache-from: type=gha     # reuse layers from previous runs
+          cache-to: type=gha,mode=max
+
+      - name: Verify the container does not run as root
+        run: |
+          uid="$(docker run --rm --entrypoint id items-api:ci -u)"
+          echo "Container runs as UID $uid"
+          test "$uid" != "0"
+
+      - name: Start the container and wait for /health
+        run: |
+          docker run --detach --name api --publish 8000:8000 items-api:ci
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://localhost:8000/health; then
+              echo
+              echo "API healthy after $attempt attempt(s)"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error title=Smoke test failed::API did not become healthy within 30s"
+          exit 1
+
+      - name: Exercise a real endpoint
+        run: |
+          curl --fail --silent --show-error -X POST http://localhost:8000/items \
+            -H "Content-Type: application/json" \
+            -d '{"name": "smoke-test", "price": 1.0}'
+          echo
+          curl --fail --silent --show-error http://localhost:8000/items/1
+
+      - name: Show container logs
+        if: ${{ always() }}         # especially useful when the smoke test failed
+        run: docker logs api || true
+
+  # ===========================================================================
+  # JOB 5: One stable status check for branch protection.
+  # The matrix creates checks named "Test (Python 3.12)" etc. If you add 3.16
+  # you'd have to edit branch-protection settings by hand. Instead, require
+  # ONLY "CI passed", and let this job summarise everything above.
+  # ===========================================================================
+  ci-success:
+    name: CI passed
+    if: ${{ always() }}             # run even if a needed job failed, so we can report it
+    needs: [quality, test, audit, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check that every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}   # e.g. "success success failure skipped"
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error title=CI failed::At least one job ended with '$result'"
+              exit 1
+            fi
+          done
+          echo "All jobs passed ✅"
